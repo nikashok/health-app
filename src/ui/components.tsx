@@ -382,12 +382,15 @@ export function Stepper({
   step = 1,
   min = 0,
   unit,
+  accessibilityLabel,
 }: {
   value: string;
   onChange: (v: string) => void;
   step?: number;
   min?: number;
   unit?: string;
+  /** What the value is ("Duration in minutes"). Defaults to a quantity label. */
+  accessibilityLabel?: string;
 }) {
   const current = parseFloat(value);
   const set = (n: number) => {
@@ -412,7 +415,9 @@ export function Stepper({
           returnKeyType="done"
           selectTextOnFocus
           selectionColor={colors.leaf}
-          accessibilityLabel={unit ? `Quantity in ${unit === 'g' ? 'grams' : unit}` : 'Quantity'}
+          accessibilityLabel={
+            accessibilityLabel ?? (unit ? `Quantity in ${unit === 'g' ? 'grams' : unit}` : 'Quantity')
+          }
         />
         {unit ? <Text style={styles.stepperUnit}>{unit}</Text> : null}
       </View>
@@ -422,7 +427,7 @@ export function Stepper({
           style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnOn]}
           hitSlop={6}
           accessibilityRole="button"
-          accessibilityLabel="Decrease quantity"
+          accessibilityLabel={accessibilityLabel ? `Decrease ${accessibilityLabel.toLowerCase()}` : 'Decrease quantity'}
         >
           <Icon name="minus" size={18} color={colors.ink} />
         </Pressable>
@@ -432,7 +437,7 @@ export function Stepper({
           style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnOn]}
           hitSlop={6}
           accessibilityRole="button"
-          accessibilityLabel="Increase quantity"
+          accessibilityLabel={accessibilityLabel ? `Increase ${accessibilityLabel.toLowerCase()}` : 'Increase quantity'}
         >
           <Icon name="plus" size={18} color={colors.ink} />
         </Pressable>

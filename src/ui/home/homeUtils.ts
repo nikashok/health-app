@@ -3,7 +3,7 @@ import dayjs from 'dayjs';
 import type { useRouter } from 'expo-router';
 
 import { addDays } from '@/calc/insights';
-import type { BodyMeasurement, LogEntry, MealType, UserProfile } from '@/types/db';
+import type { BodyMeasurement, LogEntry, MealType, UserProfile, Workout } from '@/types/db';
 
 /** The expo-router navigator, passed to Home sub-components that navigate. */
 export type HomeRouter = ReturnType<typeof useRouter>;
@@ -19,6 +19,8 @@ export interface HomeState {
   usual: Partial<Record<MealType, string>>;
   /** Trend weight when it has drifted far enough from the profile weight to re-target. */
   nudgeTrend: number | null;
+  /** This calendar week's workouts (Monday → today). Never part of intake math. */
+  weekWorkouts: Workout[];
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

@@ -8,11 +8,13 @@ import { consumedTotals, MEAL_ORDER, plannedTotals } from '@/calc/dayTotals';
 import { usualMeal } from '@/calc/foodPatterns';
 import { addDays, streakFrom } from '@/calc/insights';
 import { trendSeries } from '@/calc/trend';
+import { weekStart } from '@/calc/workouts';
 import { getLoggedDates, getPatternEntries } from '@/db/insights';
 import { confirmMeal, getEntriesForDate, revertToPlanned } from '@/db/logEntries';
 import { getAllMeasurements } from '@/db/measurements';
 import { getProfile } from '@/db/profile';
 import { reconcile } from '@/db/sync';
+import { getWorkoutsBetween } from '@/db/workouts';
 import type { MealType } from '@/types/db';
 import { BottomAction } from '@/ui/components';
 import { DaySummaryCard } from '@/ui/DaySummaryCard';
@@ -22,6 +24,7 @@ import type { HomeState } from '@/ui/home/homeUtils';
 import { TARGET_DRIFT_KG, TargetsNudge } from '@/ui/home/TargetsNudge';
 import { styles } from '@/ui/home/styles';
 import { TodayMeals } from '@/ui/home/TodayMeals';
+import { TodayTraining } from '@/ui/home/TodayTraining';
 import { inferMeal, MEAL_LABELS } from '@/ui/meals';
 import { getPref, setPref } from '@/ui/prefs';
 import { ScreenTitle } from '@/ui/ScreenTitle';
@@ -34,11 +37,16 @@ async function loadToday(): Promise<HomeState | null> {
   const profile = await getProfile();
   if (profile === null) return null;
   const todayISO = dayjs().format('YYYY-MM-DD');
-  const [todayEntries, allMeasurements, loggedDates, history] = await Promise.all([
+  const [todayEntries, allMeasurements, loggedDates, history, weekWorkouts] = await Promise.all([
     getEntriesForDate(todayISO),
     getAllMeasurements(),
     getLoggedDates(todayISO),
     getPatternEntries(addDays(todayISO, -60), todayISO),
+    // Workouts are a side panel: if they fail to load, Today still shows your food.
+    getWorkoutsBetween(weekStart(todayISO), todayISO).catch((e) => {
+      console.warn('[today] workouts unavailable', e);
+      return [];
+    }),
   ]);
   const weightTrend = trendSeries(readings(allMeasurements, 'weight_kg'));
   const trend = weightTrend.length > 0 ? weightTrend[weightTrend.length - 1].trend : null;
@@ -63,6 +71,7 @@ async function loadToday(): Promise<HomeState | null> {
     streak: streakFrom(loggedDates, todayISO),
     usual,
     nudgeTrend,
+    weekWorkouts,
   };
 }
 
@@ -111,7 +120,7 @@ export default function TodayScreen() {
     );
   }
 
-  const { profile, today, allMeasurements, streak, usual, nudgeTrend } = state;
+  const { profile, today, allMeasurements, streak, usual, nudgeTrend, weekWorkouts } = state;
   const todayISO = dayjs().format('YYYY-MM-DD');
   const consumed = consumedTotals(today);
   const planned = plannedTotals(today);
@@ -193,6 +202,13 @@ export default function TodayScreen() {
             allMeasurements={allMeasurements}
             todayISO={todayISO}
             onPress={() => router.push('/measurement')}
+          />
+          {/* Last on the screen: everything above (and Log Food) is unchanged. */}
+          <TodayTraining
+            today={weekWorkouts.filter((w) => w.done_on === todayISO)}
+            week={weekWorkouts}
+            todayISO={todayISO}
+            router={router}
           />
         </ScrollView>
       </SafeAreaView>

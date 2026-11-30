@@ -59,7 +59,8 @@ Supabase is a **one-way background backup**:
   / "Offline · N to back up"); tapping it runs a manual "Back up now" reconcile.
 - `favorite_foods` is pushed like the rest, but its Supabase table comes from migration
   0004 (applied by hand). Until then the drain skips favourites (`isMissingTable`,
-  `OPTIONAL_REMOTE` in sync.ts) instead of blocking the queue.
+  `OPTIONAL_REMOTE` in sync.ts) instead of blocking the queue. `workouts` works the same
+  way with migration 0005.
 - Auth (`src/ui/AuthScreen.tsx`) is sign-in only, no public sign-up — provisioning is
   manual (see memory: supabase-backend).
 
@@ -127,6 +128,8 @@ tracking," or (b) update them — whichever the next owner prefers. Don't let th
 
 - **Run migration 0004** (`supabase/migrations/0004_favorite_foods.sql`) in the Supabase
   SQL editor; until then favourites stay on the device and show as "to back up".
+- **Run migration 0005** (`supabase/migrations/0005_workouts.sql`) the same way; until
+  then workouts stay on the device and show as "to back up".
 - **INDB data quality (not fixed — needs a sourced decision):** ~125 dishes have a
   default serving over 800 kcal, and several fried items list 650–790 kcal/100 g (Poori
   738, Vegetable cutlet 665), close to pure-fat density. Logging uses these numbers as

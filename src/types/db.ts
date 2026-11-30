@@ -109,6 +109,33 @@ export interface BodyMeasurement {
   updated_at: string;
 }
 
+export type WorkoutKind =
+  | 'strength'
+  | 'walk'
+  | 'run'
+  | 'cycle'
+  | 'swim'
+  | 'yoga'
+  | 'sport'
+  | 'other';
+export type WorkoutEffort = 'easy' | 'moderate' | 'hard';
+
+/**
+ * One workout session. Several per day are allowed. `kcal_burned` is the user's own
+ * optional figure, shown for reference only — it never changes targets or intake.
+ */
+export interface Workout {
+  sync_uuid: string;
+  done_on: string; // YYYY-MM-DD
+  kind: WorkoutKind;
+  duration_min: number;
+  effort: WorkoutEffort;
+  kcal_burned: number | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 /** food_code IS NULL => global household measure available to any food. */
 export interface Measure {
   id: number;

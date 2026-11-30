@@ -30,7 +30,9 @@ import {
 import { getProfile } from '@/db/profile';
 import { formatQty } from '@/db/quickLog';
 import { reconcile } from '@/db/sync';
-import type { LogEntry, MealType, UserProfile } from '@/types/db';
+import { getWorkoutsForDate } from '@/db/workouts';
+import { trainingTotals } from '@/calc/workouts';
+import type { LogEntry, MealType, UserProfile, Workout } from '@/types/db';
 import { BottomAction, Card, Chevron, Row, TintButton } from '@/ui/components';
 import { DatePickerModal } from '@/ui/DatePickerModal';
 import { DaySummaryCard } from '@/ui/DaySummaryCard';
@@ -41,8 +43,21 @@ import { inferMeal, MEAL_LABELS } from '@/ui/meals';
 import { ScreenTitle } from '@/ui/ScreenTitle';
 import { showError, showToast } from '@/ui/toast';
 import { colors, radius, type } from '@/ui/theme';
+import { minutesText, workoutDetail, workoutTitle } from '@/ui/workouts';
 
 const TODAY = () => dayjs().format('YYYY-MM-DD');
+
+/** A day's food, profile and workouts. Workouts never fail the load: food comes first. */
+function loadDay(date: string) {
+  return Promise.all([
+    getEntriesForDate(date),
+    getProfile(),
+    getWorkoutsForDate(date).catch((e) => {
+      console.warn('[diary] workouts unavailable', e);
+      return [] as Workout[];
+    }),
+  ]);
+}
 
 export default function DiaryScreen() {
   const router = useRouter();
@@ -56,15 +71,20 @@ export default function DiaryScreen() {
   // The day's entries, tagged with the date they belong to. Returning to the screen keeps
   // showing them while they reload (no spinner flash after every edit); only switching to
   // a different day shows the loading state.
-  const [loaded, setLoaded] = useState<{ date: string; entries: LogEntry[] } | null>(null);
+  const [loaded, setLoaded] = useState<{
+    date: string;
+    entries: LogEntry[];
+    workouts: Workout[];
+  } | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const entries = loaded && loaded.date === date ? loaded.entries : null;
+  const workouts = loaded && loaded.date === date ? loaded.workouts : [];
 
   const load = useCallback(() => {
-    return Promise.all([getEntriesForDate(date), getProfile()]).then(([e, p]) => {
-      setLoaded({ date, entries: e });
+    return loadDay(date).then(([e, p, w]) => {
+      setLoaded({ date, entries: e, workouts: w });
       setProfile(p);
     });
   }, [date]);
@@ -72,9 +92,9 @@ export default function DiaryScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      Promise.all([getEntriesForDate(date), getProfile()]).then(([e, p]) => {
+      loadDay(date).then(([e, p, w]) => {
         if (!active) return;
-        setLoaded({ date, entries: e });
+        setLoaded({ date, entries: e, workouts: w });
         setProfile(p);
       });
       return () => {
@@ -266,6 +286,47 @@ export default function DiaryScreen() {
             );
           })
         )}
+
+        {/* Training sits after the meals and never touches the calorie totals above. Workouts
+            aren't planned, so a future day has no section. */}
+        {entries !== null && !isFuture ? (
+          <View>
+            <View style={styles.mealHeaderRow}>
+              <Text style={styles.mealHeaderLabel}>TRAINING</Text>
+              {workouts.length > 0 ? (
+                <Text style={styles.mealSubtotal}>{minutesText(trainingTotals(workouts).minutes)}</Text>
+              ) : null}
+            </View>
+            <Card>
+              {workouts.map((w, i) => (
+                <Row
+                  key={w.sync_uuid}
+                  first={i === 0}
+                  onPress={() => router.push({ pathname: '/workout', params: { id: w.sync_uuid } })}
+                >
+                  <View
+                    style={styles.workoutMain}
+                    accessible
+                    accessibilityLabel={`${workoutTitle(w)}, ${workoutDetail(w)}. Edit`}
+                  >
+                    <Text style={styles.entryName}>{workoutTitle(w)}</Text>
+                    <Text style={styles.entryPortion} numberOfLines={1}>
+                      {workoutDetail(w)}
+                    </Text>
+                  </View>
+                  <Chevron />
+                </Row>
+              ))}
+              <Row
+                first={workouts.length === 0}
+                onPress={() => router.push({ pathname: '/workout', params: { date } })}
+              >
+                <Text style={styles.addText}>+ Add workout</Text>
+                <Chevron />
+              </Row>
+            </Card>
+          </View>
+        ) : null}
       </ScrollView>
       <BottomAction
         title={isFuture ? 'Plan Food' : 'Log Food'}
@@ -400,6 +461,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   entryPortion: { ...type.footnote, color: colors.muted },
+  workoutMain: { flex: 1, minWidth: 0, gap: 2, paddingVertical: 11 },
   entryKcal: { ...type.body, color: colors.ink, fontVariant: ['tabular-nums'] },
   entryKcalUnit: { ...type.footnote, color: colors.muted },
   ateIt: {

@@ -8,23 +8,28 @@ import { addDays, buildRangeInsights, completedValueAverage, dateRange } from '@
 import { getDailyTotals, type DayTotals } from '@/db/insights';
 import { getAllMeasurements } from '@/db/measurements';
 import { getProfile } from '@/db/profile';
-import type { BodyMeasurement, UserProfile } from '@/types/db';
+import { getWorkoutsBetween } from '@/db/workouts';
+import { weekStart, weeklyTraining } from '@/calc/workouts';
+import type { BodyMeasurement, UserProfile, Workout } from '@/types/db';
 import { Card } from '@/ui/components';
 import { readings } from '@/ui/home/BodyTrends';
 import { MonthCard, WeekCard } from '@/ui/home/IntakeBars';
 import { styles } from '@/ui/home/styles';
 import { BodyChartCard } from '@/ui/progress/BodyChartCard';
 import { ProteinCard } from '@/ui/progress/ProteinCard';
+import { TrainingCard } from '@/ui/progress/TrainingCard';
 import { ScreenTitle } from '@/ui/ScreenTitle';
 import { colors } from '@/ui/theme';
 
 /** Fewer logged days than this in the last 30 and calorie trends aren't meaningful yet. */
 const MIN_DAYS_FOR_TRENDS = 3;
+const TRAINING_WEEKS = 8;
 
 interface ProgressState {
   profile: UserProfile | null;
   totals: Record<string, DayTotals>;
   measurements: BodyMeasurement[];
+  workouts: Workout[];
 }
 
 /**
@@ -44,8 +49,12 @@ export default function ProgressScreen() {
         getProfile(),
         getDailyTotals(addDays(todayISO, -29), todayISO),
         getAllMeasurements(),
-      ]).then(([profile, totals, measurements]) => {
-        if (active) setState({ profile, totals, measurements });
+        // 8 calendar weeks; never blocks the rest of Progress if it fails.
+        getWorkoutsBetween(addDays(weekStart(todayISO), -7 * (TRAINING_WEEKS - 1)), todayISO).catch(
+          () => [] as Workout[]
+        ),
+      ]).then(([profile, totals, measurements, workouts]) => {
+        if (active) setState({ profile, totals, measurements, workouts });
       });
       return () => {
         active = false;
@@ -132,6 +141,14 @@ export default function ProgressScreen() {
             smooth={false}
             minSpan={3}
             todayISO={todayISO}
+          />
+
+          <View style={styles.sectionHead}>
+            <Text style={styles.sectionTitle}>Training</Text>
+          </View>
+          <TrainingCard
+            weeks={weeklyTraining(state.workouts, todayISO, TRAINING_WEEKS)}
+            onAdd={() => router.push({ pathname: '/workout', params: { date: todayISO } })}
           />
         </ScrollView>
       </SafeAreaView>

@@ -145,6 +145,11 @@ export const styles = StyleSheet.create({
   },
   mealAddPressed: { opacity: 0.7 },
 
+  // ── Training ──
+  trainingWeek: { ...type.footnote, color: colors.muted },
+  trainingInfo: { flex: 1, minWidth: 0, gap: 1, paddingVertical: 11 },
+  trainingAddText: { ...type.body, color: colors.leaf },
+
   sectionGap: { height: 12 },
 
   // ── Empty state ──

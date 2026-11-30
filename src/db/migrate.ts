@@ -15,11 +15,13 @@ import {
   GLOBAL_MEASURES,
   GLOBAL_MEASURES_INSERT,
   INDEX_LOG_ENTRIES_SYNC_UUID,
+  INDEX_WORKOUTS_DONE_ON,
   LOG_ENTRIES_SYNC_UUID_COLUMN,
   N001_OVERRIDE,
   SCHEMA_VERSION,
   SYNC_TABLES_DDL,
   USER_TABLES_DDL,
+  WORKOUTS_DDL,
 } from './m0Sql';
 
 export type SqlValue = string | number | null;
@@ -82,6 +84,8 @@ export async function ensureSyncSchema(db: SqlDb): Promise<void> {
   }
   await db.execAsync(BODY_MEASUREMENTS_DDL);
   await db.execAsync(FAVORITE_FOODS_DDL);
+  await db.execAsync(WORKOUTS_DDL);
+  await db.execAsync(INDEX_WORKOUTS_DONE_ON);
   const cols = await db.getAllAsync<{ name: string }>(
     'PRAGMA table_info(log_entries)'
   );

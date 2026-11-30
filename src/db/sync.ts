@@ -28,7 +28,8 @@ type SyncTable =
   | 'custom_foods'
   | 'user_profile'
   | 'body_measurements'
-  | 'favorite_foods';
+  | 'favorite_foods'
+  | 'workouts';
 
 /** Single-row profile key (local id is pinned to 1; remote keys on user_id). */
 const PROFILE_KEY = 'me';
@@ -52,6 +53,10 @@ const REMOTE_COLUMNS: Record<SyncTable, string[]> = {
   ],
   body_measurements: ['measured_on', 'weight_kg', 'waist_cm', 'created_at', 'updated_at'],
   favorite_foods: ['fav_key', 'food_table', 'food_code', 'food_name', 'created_at'],
+  workouts: [
+    'sync_uuid', 'done_on', 'kind', 'duration_min', 'effort', 'kcal_burned', 'note',
+    'created_at', 'updated_at',
+  ],
 };
 const ON_CONFLICT: Record<SyncTable, string> = {
   log_entries: 'sync_uuid',
@@ -59,6 +64,7 @@ const ON_CONFLICT: Record<SyncTable, string> = {
   user_profile: 'user_id',
   body_measurements: 'user_id,measured_on',
   favorite_foods: 'user_id,fav_key',
+  workouts: 'user_id,sync_uuid',
 };
 /** Column used to delete a row remotely by its stable key (profile is never deleted). */
 const DELETE_KEY: Record<SyncTable, string> = {
@@ -67,14 +73,15 @@ const DELETE_KEY: Record<SyncTable, string> = {
   user_profile: 'user_id',
   body_measurements: 'measured_on',
   favorite_foods: 'fav_key',
+  workouts: 'sync_uuid',
 };
 
 /**
  * Tables that may not exist remotely yet because their migration is applied by hand
- * (0004 for favourites). A push to a missing table is skipped — left queued, not counted
- * as a failed attempt — so it never blocks the rest of the backup.
+ * (0004 for favourites, 0005 for workouts). A push to a missing table is skipped — left
+ * queued, not counted as a failed attempt — so it never blocks the rest of the backup.
  */
-const OPTIONAL_REMOTE: ReadonlySet<SyncTable> = new Set(['favorite_foods']);
+const OPTIONAL_REMOTE: ReadonlySet<SyncTable> = new Set(['favorite_foods', 'workouts']);
 
 
 
@@ -145,6 +152,8 @@ function loadLocalRow(table: SyncTable, key: string): Promise<Row | null> {
     return db.getFirstAsync<Row>('SELECT * FROM body_measurements WHERE measured_on = ?', key);
   if (table === 'favorite_foods')
     return db.getFirstAsync<Row>('SELECT * FROM favorite_foods WHERE fav_key = ?', key);
+  if (table === 'workouts')
+    return db.getFirstAsync<Row>('SELECT * FROM workouts WHERE sync_uuid = ?', key);
   return db.getFirstAsync<Row>('SELECT * FROM user_profile WHERE id = 1');
 }
 
@@ -268,6 +277,14 @@ export async function hydrateFromSupabase(): Promise<void> {
     else favoriteData = (r.data ?? []) as Record<string, any>[];
   }
 
+  // workouts arrives with migration 0005, applied by hand — tolerate its absence.
+  let workoutData: Record<string, any>[] = [];
+  {
+    const r = await supabase.from('workouts').select('*').eq('user_id', uid);
+    if (r.error) console.warn('[sync] workouts unavailable (run migration 0005?)', r.error);
+    else workoutData = (r.data ?? []) as Record<string, any>[];
+  }
+
   // Backfill any remote log_entries missing a sync_uuid BEFORE inserting locally, so
   // local and remote share the key and later pushes upsert in place (no duplicates).
   // Tolerate the column not existing yet (migration 0002 not run): fall back to a local
@@ -348,6 +365,17 @@ export async function hydrateFromSupabase(): Promise<void> {
         f.fav_key, f.food_table, f.food_code, f.food_name, f.created_at ?? new Date().toISOString()
       );
     }
+    // Workouts: insert any key not already local.
+    for (const w of workoutData) {
+      const now = new Date().toISOString();
+      await db.runAsync(
+        `INSERT INTO workouts (sync_uuid, done_on, kind, duration_min, effort, kcal_burned, note,
+                               created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(sync_uuid) DO NOTHING`,
+        w.sync_uuid, w.done_on, w.kind, w.duration_min, w.effort, w.kcal_burned ?? null,
+        w.note ?? null, w.created_at ?? now, w.updated_at ?? now
+      );
+    }
     await db.runAsync(
       "INSERT INTO sync_meta (key, value) VALUES ('hydrated', '1') " +
         "ON CONFLICT(key) DO UPDATE SET value = '1'"
@@ -373,12 +401,14 @@ export async function reconcile(): Promise<void> {
     'SELECT measured_on FROM body_measurements'
   );
   const favorites = await db.getAllAsync<{ fav_key: string }>('SELECT fav_key FROM favorite_foods');
+  const workouts = await db.getAllAsync<{ sync_uuid: string }>('SELECT sync_uuid FROM workouts');
   const prof = await db.getFirstAsync('SELECT id FROM user_profile WHERE id = 1');
   await db.withTransactionAsync(async () => {
     for (const e of entries) await enqueue(db, 'log_entries', e.sync_uuid);
     for (const c of customs) await enqueue(db, 'custom_foods', c.code);
     for (const m of measures) await enqueue(db, 'body_measurements', m.measured_on);
     for (const f of favorites) await enqueue(db, 'favorite_foods', f.fav_key);
+    for (const w of workouts) await enqueue(db, 'workouts', w.sync_uuid);
     if (prof) await enqueue(db, 'user_profile', PROFILE_KEY);
   });
   await refreshPending();

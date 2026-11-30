@@ -24,6 +24,15 @@ import {
 } from '../src/db/logEntriesSql.ts';
 import { DAILY_KCAL_RANGE, LOGGED_DATES_DESC, LOGGED_ENTRIES_BETWEEN } from '../src/db/insightsSql.ts';
 import { DELETE_FAVORITE, favKey, INSERT_FAVORITE, LIST_FAVORITES } from '../src/db/favoritesSql.ts';
+import {
+  DELETE_WORKOUT,
+  GET_WORKOUT,
+  INSERT_WORKOUT,
+  LATEST_WORKOUT,
+  UPDATE_WORKOUT,
+  WORKOUTS_BETWEEN,
+  WORKOUTS_FOR_DATE,
+} from '../src/db/workoutsSql.ts';
 import { streakFrom } from '../src/calc/insights.ts';
 import { usualMeal } from '../src/calc/foodPatterns.ts';
 
@@ -105,6 +114,41 @@ check('favourite stored once', favs.length === 1);
 check('favourite carries its last portion', favs[0].measure_name === 'bowl' && favs[0].quantity === 2);
 await db.runAsync(DELETE_FAVORITE, key);
 check('unstar removes it', (await db.getAllAsync(LIST_FAVORITES)).length === 0);
+
+// ---- workouts (separate log; never intake) --------------------------------
+check('migration creates workouts (idempotently)', tables.has('workouts'));
+const intakeSnapshot = async () =>
+  JSON.stringify({
+    daily: await db.getAllAsync(DAILY_KCAL_RANGE, '2026-10-01', '2026-12-31'),
+    entries: await db.getAllAsync(LOGGED_ENTRIES_BETWEEN, '2026-10-01', '2027-01-01'),
+    dates: await db.getAllAsync(LOGGED_DATES_DESC, '2026-12-31', 100),
+  });
+const intakeBefore = await intakeSnapshot();
+const T = '2026-11-03T18:00:00Z';
+await db.runAsync(INSERT_WORKOUT, 'w1', '2026-11-03', 'strength', 45, 'moderate', 2500, 'Push day', T, T);
+await db.runAsync(INSERT_WORKOUT, 'w2', '2026-11-03', 'walk', 30, 'easy', null, null, '2026-11-03T19:00:00Z', '2026-11-03T19:00:00Z');
+await db.runAsync(INSERT_WORKOUT, 'w3', '2026-11-09', 'run', 25, 'hard', 300, null, T, T); // a day with no food
+check('several workouts per day', (await db.getAllAsync(WORKOUTS_FOR_DATE, '2026-11-03')).length === 2);
+check('range query', (await db.getAllAsync(WORKOUTS_BETWEEN, '2026-11-01', '2026-11-30')).length === 3);
+check('latest workout is the newest date', (await db.getFirstAsync(LATEST_WORKOUT)).sync_uuid === 'w3');
+check('blank calories stay NULL (unknown, not 0)', (await db.getFirstAsync(GET_WORKOUT, 'w2')).kcal_burned === null);
+await db.runAsync(UPDATE_WORKOUT, '2026-11-03', 'strength', 50, 'hard', 2600, 'Push day', '2026-11-04T08:00:00Z', 'w1');
+const w1 = await db.getFirstAsync(GET_WORKOUT, 'w1');
+check('edit updates in place, keeps created_at', w1.duration_min === 50 && w1.effort === 'hard' && w1.created_at === T);
+let rejected = false;
+try {
+  await db.runAsync(INSERT_WORKOUT, 'bad', '2026-11-03', 'run', 0, 'moderate', null, null, T, T);
+} catch {
+  rejected = true;
+}
+check('zero-minute workout rejected by schema', rejected);
+check(
+  'INVARIANT: workouts (even 2,600 kcal burnt) leave intake, entries and streak dates unchanged',
+  (await intakeSnapshot()) === intakeBefore
+);
+await db.runAsync(DELETE_WORKOUT, 'w2');
+check('delete removes one session', (await db.getAllAsync(WORKOUTS_FOR_DATE, '2026-11-03')).length === 1);
+check('INVARIANT: still unchanged after edit/delete', (await intakeSnapshot()) === intakeBefore);
 
 console.log('--------------------------');
 console.log(failures === 0 ? 'UX SQL: PASS ✅' : `UX SQL: FAIL ❌  (${failures} failed)`);

@@ -120,6 +120,7 @@ export default function RootLayout() {
         <Stack.Screen name="edit-entry" options={{ title: 'Edit Entry' }} />
         <Stack.Screen name="custom-food" options={{ title: 'Custom Food' }} />
         <Stack.Screen name="measurement" options={{ title: 'Weight & Waist' }} />
+        <Stack.Screen name="workout" options={{ title: 'Workout' }} />
       </Stack>
       <Toast />
       <ConfirmHost />

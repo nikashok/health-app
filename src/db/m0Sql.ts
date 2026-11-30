@@ -197,6 +197,30 @@ export const FAVORITE_FOODS_DDL =
      created_at TEXT NOT NULL
    )`;
 
+/**
+ * Workout sessions (type, minutes, effort). Added idempotently every launch, like
+ * body_measurements. Several per day are allowed, so the key is a client-owned
+ * `sync_uuid` (also the cross-store backup key; remote keys on user_id + sync_uuid).
+ *
+ * `kcal_burned` is optional, typed by the user (e.g. from a watch) and DISPLAY-ONLY:
+ * it never feeds calorie targets, remaining kcal, intake insights or any TDEE — the
+ * target's activity factor already counts training (CLAUDE.md rule 7).
+ */
+export const WORKOUTS_DDL =
+  `CREATE TABLE IF NOT EXISTS workouts (
+     sync_uuid    TEXT PRIMARY KEY,
+     done_on      TEXT NOT NULL,
+     kind         TEXT NOT NULL,
+     duration_min INTEGER NOT NULL CHECK (duration_min > 0),
+     effort       TEXT NOT NULL CHECK (effort IN ('easy', 'moderate', 'hard')),
+     kcal_burned  INTEGER CHECK (kcal_burned IS NULL OR kcal_burned >= 0),
+     note         TEXT,
+     created_at   TEXT NOT NULL,
+     updated_at   TEXT NOT NULL
+   )`;
+export const INDEX_WORKOUTS_DONE_ON =
+  `CREATE INDEX IF NOT EXISTS idx_workouts_done_on ON workouts (done_on)`;
+
 /** Column we add to log_entries if missing (SQLite has no ADD COLUMN IF NOT EXISTS). */
 export const LOG_ENTRIES_SYNC_UUID_COLUMN = 'sync_uuid';
 export const ADD_LOG_ENTRIES_SYNC_UUID =

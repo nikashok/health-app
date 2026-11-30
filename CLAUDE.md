@@ -49,11 +49,20 @@ The "no backend" and "no weight tracking" lines above are historical. Shipped si
   remain out of scope.
 - One-tap logs (recents, favourites, Log all) resolve the food fresh and go through
   `logFood`/`logFoods`, so they obey rules 1–2 like any other log.
+- 2026-11 workouts: a session log (`workouts` table — type, minutes, effort, optional
+  calories burnt, note) via `app/workout.tsx`, shown last on Today, after the meals in
+  Diary, and as a weekly card on Progress (`src/calc/workouts.ts`). Backed up via
+  `supabase/migrations/0005_workouts.sql`, applied by hand (until then the backup skips
+  workouts). "Exercise" is no longer excluded; "calories out" in the budget still is.
 
-The four invariants above still hold. Two more now apply:
+The four invariants above still hold. Three more now apply:
 5. Trend weight, TDEE, forecasts, and food-pattern stats are DERIVED views over
    snapshots/measurements. They are never persisted and never synced; insights code
    never writes.
 6. Insights read only snapshotted values in `log_entries`. Never join back to
    `foods`/`cooked_foods` for intake math. If a nutrient isn't snapshotted, metrics
    needing it are deferred rather than joined.
+7. Workouts never affect calorie targets, remaining kcal, intake insights, the streak or
+   any TDEE. `workouts.kcal_burned` is the user's own optional figure, display-only; the
+   app never estimates burn. The target's activity factor already counts training, so
+   adding burn would double-count it. Workout loads must never block food from loading.
