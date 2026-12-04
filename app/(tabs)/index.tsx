@@ -13,7 +13,7 @@ import { getLoggedDates, getPatternEntries } from '@/db/insights';
 import { confirmMeal, getEntriesForDate, revertToPlanned } from '@/db/logEntries';
 import { getAllMeasurements } from '@/db/measurements';
 import { getProfile } from '@/db/profile';
-import { reconcile } from '@/db/sync';
+import { refreshSync } from '@/db/sync';
 import { getWorkoutsBetween } from '@/db/workouts';
 import type { MealType } from '@/types/db';
 import { BottomAction } from '@/ui/components';
@@ -100,11 +100,11 @@ export default function TodayScreen() {
     }, [router])
   );
 
-  // Pull to refresh (native): back up anything pending, then reload the day.
+  // Pull to refresh (native): pull remote changes, back up anything pending, then reload the day.
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await reconcile().catch(() => {});
+      await refreshSync();
       await reload();
     } finally {
       setRefreshing(false);

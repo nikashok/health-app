@@ -10,15 +10,18 @@
  * so retries are safe. The queue lives on disk, so it survives app kills and offline
  * stretches; nothing is lost.
  *
- * Pull is one-time: `hydrateFromSupabase` restores a fresh install (and migrates the
- * user's existing cloud rows into local on first upgrade). We never delete from Supabase
- * as part of migration — it stays an intact backup throughout.
+ * Pull has two parts: `hydrateFromSupabase` is a one-time restore of a fresh install
+ * (and migrates the user's existing cloud rows into local on first upgrade); after that,
+ * `pullFromSupabase` (./pull) brings in log_entries / custom_foods changed remotely since
+ * the last pull, on app open and on pull-to-refresh, without queueing them for push. We
+ * never delete from Supabase as part of migration — it stays an intact backup throughout.
  */
 import { create } from 'zustand';
 
 import { getDatabase } from './database';
 import { INSERT_CUSTOM_FOOD } from './customFoodsSql';
 import { UPSERT_PROFILE } from './profileSql';
+import { pullFromSupabase } from './pull';
 import { requireUserId, supabase } from './supabase';
 import { isMissingTable } from './syncErrors';
 import type { SqlDb } from './migrate';
@@ -384,8 +387,16 @@ export async function hydrateFromSupabase(): Promise<void> {
 }
 
 // ---- reconcile ("Back up now": re-push everything local) -------------------
-/** Force-sync: ensure every local row is queued (push-only) and drain. Idempotent. */
+/**
+ * Force-sync: pull remote changes first (so a full re-push can't overwrite rows edited
+ * in Supabase with stale local copies), then ensure every local row is queued and drain.
+ */
 export async function reconcile(): Promise<void> {
+  try {
+    await pullFromSupabase();
+  } catch (e) {
+    console.warn('[sync] pull before reconcile failed', e);
+  }
   const db = getDatabase();
   const missing = await db.getAllAsync<{ id: number }>(
     'SELECT id FROM log_entries WHERE sync_uuid IS NULL'
@@ -415,13 +426,37 @@ export async function reconcile(): Promise<void> {
   await drainOutbox();
 }
 
+// ---- pull-to-refresh ---------------------------------------------------------
+/**
+ * Pull remote changes, then push anything queued. Never throws. Unlike `reconcile` it
+ * does not re-queue every local row, so pulled rows are not pushed back.
+ */
+export async function refreshSync(): Promise<void> {
+  try {
+    await pullFromSupabase();
+  } catch (e) {
+    setStatus({ lastError: e instanceof Error ? e.message : String(e) });
+    console.warn('[sync] pull failed', e);
+  }
+  await refreshPending();
+  await drainOutbox().catch(() => {});
+}
+
 // ---- bootstrap (called once after DB ready + signed in) --------------------
-/** Restore-if-needed, then push anything queued. Never throws (so it can't block boot). */
+/**
+ * Restore-if-needed, pull remote changes, then push anything queued. Never throws (so
+ * it can't block boot); a failed pull just leaves local as it was.
+ */
 export async function bootstrapSync(): Promise<void> {
   try {
     await hydrateFromSupabase();
   } catch (e) {
     console.warn('[sync] hydrate failed (will retry next launch)', e);
+  }
+  try {
+    await pullFromSupabase();
+  } catch (e) {
+    console.warn('[sync] pull failed (will retry on refresh / next launch)', e);
   }
   await refreshPending();
   drainOutbox().catch(() => {});

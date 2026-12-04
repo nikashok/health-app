@@ -29,7 +29,7 @@ import {
 } from '@/db/logEntries';
 import { getProfile } from '@/db/profile';
 import { formatQty } from '@/db/quickLog';
-import { reconcile } from '@/db/sync';
+import { refreshSync } from '@/db/sync';
 import { getWorkoutsForDate } from '@/db/workouts';
 import { trainingTotals } from '@/calc/workouts';
 import type { LogEntry, MealType, UserProfile, Workout } from '@/types/db';
@@ -130,11 +130,11 @@ export default function DiaryScreen() {
   const plannedCount = list.filter((e) => e.status === 'planned').length;
   const showConfirmAll = confirmable && plannedCount > 0;
 
-  // Pull to refresh: back up anything pending, then reload the day.
+  // Pull to refresh: pull remote changes, back up anything pending, then reload the day.
   const onRefresh = async () => {
     setRefreshing(true);
     try {
-      await reconcile().catch(() => {});
+      await refreshSync();
       await load();
     } finally {
       setRefreshing(false);
