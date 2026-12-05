@@ -260,3 +260,41 @@ it('applies nothing, and keeps the cursor, if any page fails', async () => {
   expect(await pull({ pageSize: 1 })).toBe(13);
   expect(await dec4()).toHaveLength(10);
 });
+
+it('re-reads the whole window, so a row dated ahead arrives once its date is inside', async () => {
+  // Planned in Supabase for Dec 6, last changed long before any pull, never edited again.
+  remote.log_entries.push({
+    ...ENTRIES[0], id: 6000, sync_uuid: 'ahead-1', log_date: '2026-12-06', status: 'planned',
+    food_name: 'Planned ahead', created_at: '2026-12-01T08:00:00.000000+00:00',
+    updated_at: '2026-12-01T08:00:00.000000+00:00',
+  });
+  await pullFromSupabase({ today: '2026-12-05' });
+  const ahead = () =>
+    mockDb.getAllAsync<Row>("SELECT * FROM log_entries WHERE sync_uuid = 'ahead-1'");
+  expect(await ahead()).toHaveLength(0); // outside the window today
+
+  expect(await pullFromSupabase({ today: '2026-12-06' })).toBe(1); // only the new row
+  const rows = await ahead();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ log_date: '2026-12-06', status: 'planned' });
+  expect(await mockDb.getFirstAsync("SELECT 1 FROM sync_meta WHERE key = 'pull_cursor:log_entries'"))
+    .toBeNull(); // log_entries keep no cursor
+  expect(await outboxCount()).toBe(0);
+  expect(await dec4()).toHaveLength(10); // no duplicates from re-reading
+});
+
+it('re-reading the window still never overwrites a row queued in the outbox', async () => {
+  await pull();
+  const ribs = remote.log_entries.find((r) => r.food_name === 'Pork ribs')!;
+  await mockDb.runAsync('UPDATE log_entries SET kcal = 1, updated_at = ? WHERE sync_uuid = ?',
+    '2000-01-01T00:00:00.000Z', ribs.sync_uuid); // older than remote, but queued
+  await mockDb.runAsync(
+    "INSERT INTO sync_outbox (table_name, row_key, queued_at, attempts) VALUES ('log_entries', ?, 'x', 0)",
+    ribs.sync_uuid
+  );
+  await pull();
+  const local = await mockDb.getFirstAsync<Row>(
+    'SELECT kcal FROM log_entries WHERE sync_uuid = ?', ribs.sync_uuid
+  );
+  expect(local!.kcal).toBe(1);
+});

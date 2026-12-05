@@ -3,11 +3,13 @@
  * (e.g. added straight into Supabase). Runs on app open (bootstrapSync) and on
  * pull-to-refresh.
  *
- * - Reads log_entries and custom_foods for the signed-in user with updated_at at or
- *   after the stored per-table cursor (minus a safety overlap), keyset-paged on
- *   (updated_at, key) so equal timestamps never skip or loop. log_entries are further
- *   limited to log_date within the last 7 days (today and the 6 days before, device-
- *   local); custom_foods have no date and are not limited.
+ * - log_entries: re-reads the WHOLE 7-day window (log_date from 6 days before today to
+ *   today, device-local) on every pull, regardless of updated_at, so a row dated ahead
+ *   (e.g. planned in Supabase for tomorrow) arrives once its date enters the window.
+ *   Re-reading is idempotent: last-write-wins skips rows that are already current.
+ * - custom_foods (no date): only rows with updated_at at or after the stored cursor
+ *   (minus a safety overlap).
+ * - Both are keyset-paged on (updated_at, key) so equal timestamps never skip or loop.
  * - All-or-nothing: nothing local changes until every page has been fetched.
  * - Upserts into local keyed by sync_uuid (log_entries) / code (custom_foods), writing
  *   the table directly — NOT via the outbox — so pulled rows are never re-pushed.
@@ -85,8 +87,9 @@ async function backfillRemoteSyncUuids(uid: string, win: LogWindow, page: number
 }
 
 /**
- * Read every changed row for one table (all pages) without touching local. Returns the
- * rows and the cursor to store if — and only if — the whole pull is then applied.
+ * Read one table's rows (all pages) without touching local: the whole window for
+ * log_entries, changed-since-cursor for custom_foods. Returns the rows and the cursor to
+ * store (custom_foods only) if — and only if — the whole pull is then applied.
  */
 async function fetchTable(
   db: SqlDb,
@@ -95,12 +98,13 @@ async function fetchTable(
   win: LogWindow,
   page: number
 ): Promise<{ rows: Row[]; cursor: string | null }> {
-  const since = pullSince(await readCursor(db, spec.table));
+  const windowed = spec.table === 'log_entries';
+  const since = windowed ? null : pullSince(await readCursor(db, spec.table));
   let after: { ts: string; key: string } | null = null;
   const all: Row[] = [];
   for (;;) {
     let q = supabase.from(spec.table).select('*').eq('user_id', uid);
-    if (spec.table === 'log_entries') {
+    if (windowed) {
       q = q.not('sync_uuid', 'is', null).gte('log_date', win.from).lte('log_date', win.to);
     }
     if (after) q = q.or(afterFilter(spec.key, after.ts, after.key));
@@ -118,7 +122,7 @@ async function fetchTable(
     after = { ts: last.updated_at as string, key: last[spec.key] as string };
     if (rows.length < page) break;
   }
-  return { rows: all, cursor: after?.ts ?? null };
+  return { rows: all, cursor: windowed ? null : after?.ts ?? null };
 }
 
 /** Apply one table's rows locally (caller holds the transaction). Returns rows written. */
@@ -160,8 +164,8 @@ let pulling: Promise<number> | null = null;
  * Returns the number of local rows inserted/updated. Not signed in → no-op (0).
  *
  * All-or-nothing: every page of both tables is fetched first; only then are the rows
- * and the new cursors written, in ONE local transaction. A failure anywhere (network,
- * a later page, a local write) leaves local data and cursors exactly as they were.
+ * and the custom_foods cursor written, in ONE local transaction. A failure anywhere (network,
+ * a later page, a local write) leaves local data and the cursor exactly as they were.
  * `today` (local YYYY-MM-DD) is injectable for tests.
  */
 export function pullFromSupabase(
