@@ -17,6 +17,8 @@ const TS = '2026-12-04T21:22:19.212747+00:00'; // all 13 external rows share one
 // ---- fake Supabase ----------------------------------------------------------
 const remote: Record<string, Row[]> = { log_entries: [], custom_foods: [] };
 const remoteWrites: { table: string; op: string; values: Row }[] = [];
+let mockFailOnSelect = 0; // fail the Nth select (0 = never)
+let mockSelects = 0;
 let serverClock = Date.parse('2026-12-04T22:00:00Z');
 const serverNow = () => new Date((serverClock += 1000)).toISOString().replace('Z', '000+00:00');
 
@@ -32,6 +34,7 @@ function mockBuilder(table: string) {
     is: (c: string, v: null) => (filters.push((r) => r[c] === v || r[c] === undefined), b),
     not: (c: string, _op: 'is', v: null) => (filters.push((r) => r[c] != v), b),
     gte: (c: string, v: string) => (filters.push((r) => Date.parse(r[c]) >= Date.parse(v)), b),
+    lte: (c: string, v: string) => (filters.push((r) => Date.parse(r[c]) <= Date.parse(v)), b),
     or: (expr: string) => {
       const m = expr.match(/^updated_at\.gt\."(.*)",and\(updated_at\.eq\."(.*)",(\w+)\.gt\."(.*)"\)$/);
       if (!m) throw new Error(`unexpected or(): ${expr}`);
@@ -47,6 +50,9 @@ function mockBuilder(table: string) {
         for (const r of hit) Object.assign(r, update, { updated_at: serverNow() });
         remoteWrites.push({ table, op: 'update', values: update });
         return resolve({ data: null, error: null });
+      }
+      if (++mockSelects === mockFailOnSelect) {
+        return resolve({ data: null, error: { message: 'network down' } });
       }
       const sorted = [...hit].sort((a, b2) => {
         for (const c of orders) if (a[c] !== b2[c]) return a[c] < b2[c] ? -1 : 1;
@@ -107,7 +113,12 @@ beforeEach(async () => {
   remote.log_entries = ENTRIES.map((r) => ({ ...r }));
   remote.custom_foods = CUSTOM.map((r) => ({ ...r }));
   remoteWrites.length = 0;
+  mockSelects = 0;
+  mockFailOnSelect = 0;
 });
+
+const TODAY = '2026-12-05';
+const pull = (o: { pageSize?: number } = {}) => pullFromSupabase({ today: TODAY, ...o });
 
 const dec4 = () =>
   mockDb.getAllAsync<Row>("SELECT * FROM log_entries WHERE log_date = '2026-12-04' ORDER BY sync_uuid");
@@ -116,7 +127,7 @@ const outboxCount = async () =>
 
 it('brings the Dec 4 external rows into the app, without queueing or writing remotely', async () => {
   // A small page size forces keyset paging through 13 rows that share one timestamp.
-  const written = await pullFromSupabase({ pageSize: 3 });
+  const written = await pull({ pageSize: 3 });
   expect(written).toBe(13);
 
   const rows = await dec4();
@@ -143,17 +154,17 @@ it('brings the Dec 4 external rows into the app, without queueing or writing rem
 });
 
 it('is idempotent: a second pull adds nothing and duplicates nothing', async () => {
-  await pullFromSupabase({ pageSize: 3 });
-  expect(await pullFromSupabase({ pageSize: 3 })).toBe(0);
+  await pull({ pageSize: 3 });
+  expect(await pull({ pageSize: 3 })).toBe(0);
   expect(await dec4()).toHaveLength(10);
   expect(await outboxCount()).toBe(0);
 });
 
 it('picks up later remote changes since the cursor; LWW otherwise', async () => {
-  await pullFromSupabase();
+  await pull();
   const ribs = remote.log_entries.find((r) => r.food_name === 'Pork ribs')!;
   Object.assign(ribs, { quantity: 3, grams_total: 120, kcal: 476.4, updated_at: serverNow() });
-  expect(await pullFromSupabase()).toBe(1);
+  expect(await pull()).toBe(1);
   const local = await mockDb.getFirstAsync<Row>(
     'SELECT * FROM log_entries WHERE sync_uuid = ?', ribs.sync_uuid
   );
@@ -161,7 +172,7 @@ it('picks up later remote changes since the cursor; LWW otherwise', async () => 
 });
 
 it('never overwrites a local edit that is still queued for push', async () => {
-  await pullFromSupabase();
+  await pull();
   const ribs = remote.log_entries.find((r) => r.food_name === 'Pork ribs')!;
   await mockDb.runAsync('UPDATE log_entries SET kcal = 1 WHERE sync_uuid = ?', ribs.sync_uuid);
   await mockDb.runAsync(
@@ -169,7 +180,7 @@ it('never overwrites a local edit that is still queued for push', async () => {
     ribs.sync_uuid
   );
   Object.assign(ribs, { kcal: 999, updated_at: serverNow() });
-  await pullFromSupabase();
+  await pull();
   const local = await mockDb.getFirstAsync<Row>(
     'SELECT kcal FROM log_entries WHERE sync_uuid = ?', ribs.sync_uuid
   );
@@ -177,14 +188,14 @@ it('never overwrites a local edit that is still queued for push', async () => {
 });
 
 it('does not overwrite a newer local row', async () => {
-  await pullFromSupabase();
+  await pull();
   const ribs = remote.log_entries.find((r) => r.food_name === 'Pork ribs')!;
   await mockDb.runAsync(
     "UPDATE log_entries SET kcal = 2, updated_at = '2030-01-01T00:00:00.000Z' WHERE sync_uuid = ?",
     ribs.sync_uuid
   );
   Object.assign(ribs, { kcal: 999, updated_at: serverNow() });
-  await pullFromSupabase();
+  await pull();
   const local = await mockDb.getFirstAsync<Row>(
     'SELECT kcal FROM log_entries WHERE sync_uuid = ?', ribs.sync_uuid
   );
@@ -193,16 +204,59 @@ it('does not overwrite a newer local row', async () => {
 
 it('skips a malformed external row but applies the rest', async () => {
   remote.log_entries[0].meal_type = 'brunch';
-  await pullFromSupabase();
+  await pull();
   expect(await dec4()).toHaveLength(9);
 });
 
 it('gives a remote row inserted without a sync_uuid one key, then pulls it once', async () => {
   remote.log_entries.push({ ...ENTRIES[0], id: 9999, sync_uuid: null, food_name: 'No key' });
-  await pullFromSupabase();
-  await pullFromSupabase();
+  await pull();
+  await pull();
   const rows = await mockDb.getAllAsync<Row>("SELECT * FROM log_entries WHERE food_name = 'No key'");
   expect(rows).toHaveLength(1);
   expect(rows[0].sync_uuid).toBe(remote.log_entries.find((r) => r.id === 9999)!.sync_uuid);
   expect(remoteWrites).toHaveLength(1); // only the key backfill
+});
+
+it('pulls log_entries only for today and the 6 days before', async () => {
+  const at = (log_date: string, i: number) => ({
+    ...ENTRIES[0], id: 5000 + i, sync_uuid: `win-${log_date}`, log_date, food_name: `On ${log_date}`,
+  });
+  remote.log_entries.push(
+    at('2026-11-28', 1), // 7 days before today — outside
+    at('2026-11-29', 2), // 6 days before — inside
+    at('2026-12-05', 3), // today — inside
+    at('2026-12-06', 4) // tomorrow (planned ahead) — outside
+  );
+  await pull();
+  const got = await mockDb.getAllAsync<Row>(
+    "SELECT log_date FROM log_entries WHERE sync_uuid LIKE 'win-%' ORDER BY log_date"
+  );
+  expect(got.map((r) => r.log_date)).toEqual(['2026-11-29', '2026-12-05']);
+  expect(await dec4()).toHaveLength(10);
+});
+
+it('leaves out Dec 4 once it is more than 6 days ago', async () => {
+  expect(await pullFromSupabase({ today: '2026-12-11' })).toBe(3); // the custom foods only
+  expect(await dec4()).toHaveLength(0);
+});
+
+it('applies nothing, and keeps the cursor, if any page fails', async () => {
+  // Page size 1. Selects: 1 = backfill, 2-5 = custom_foods (3 rows + an empty page, all
+  // fetched fine), 6+ = log_entries. Fail on the 3rd entries page.
+  mockFailOnSelect = 8;
+  await expect(pull({ pageSize: 1 })).rejects.toMatchObject({ message: 'network down' });
+  expect(await dec4()).toHaveLength(0);
+  const customs = await mockDb.getFirstAsync<{ c: number }>(
+    "SELECT count(*) c FROM custom_foods WHERE code LIKE 'CUST-MX8%'"
+  );
+  expect(customs!.c).toBe(0);
+  const cursors = await mockDb.getFirstAsync<{ c: number }>(
+    "SELECT count(*) c FROM sync_meta WHERE key LIKE 'pull_cursor:%'"
+  );
+  expect(cursors!.c).toBe(0);
+  // The next pull then gets everything.
+  mockFailOnSelect = 0;
+  expect(await pull({ pageSize: 1 })).toBe(13);
+  expect(await dec4()).toHaveLength(10);
 });

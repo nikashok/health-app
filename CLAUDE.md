@@ -38,8 +38,9 @@ The "no backend" and "no weight tracking" lines above are historical. Shipped si
 - Supabase backup + auth (`src/db/sync.ts`). Local SQLite remains the source of
   truth for all reads and writes. 2026-12: incremental pull (`src/db/pull.ts`) on app
   open and pull-to-refresh brings in log_entries / custom_foods changed in Supabase
-  (by updated_at; keyed by sync_uuid / code; never queued for re-push; queued local
-  edits win, else last-write-wins). Remote deletes are not pulled (no tombstones).
+  (by updated_at; log_entries only for log_date in the last 7 days; all-or-nothing;
+  keyed by sync_uuid / code; never queued for re-push; queued local edits win, else
+  last-write-wins). Remote deletes are not pulled (no tombstones).
 - `body_measurements` (daily weight/waist) + measurement screen.
 - Read-side insights layer: `src/calc/trend.ts` (trend weight), `src/calc/foodPatterns.ts`
   (usual / last meal), shown on the Progress tab (`app/(tabs)/progress.tsx`). An adaptive

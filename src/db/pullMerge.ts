@@ -25,6 +25,26 @@ export function pullSince(cursor: string | null, overlapMs = PULL_OVERLAP_MS): s
   return new Date(t - overlapMs).toISOString();
 }
 
+/** log_entries pull window: log_date from `from` to `to` inclusive (YYYY-MM-DD). */
+export interface LogWindow {
+  from: string;
+  to: string;
+}
+export const LOG_WINDOW_DAYS = 7;
+
+/** Today and the 6 days before it. Pure date arithmetic on YYYY-MM-DD (no time zone). */
+export function logWindow(today: string, days = LOG_WINDOW_DAYS): LogWindow {
+  const [y, m, d] = today.split('-').map(Number);
+  const from = new Date(Date.UTC(y, m - 1, d - (days - 1)));
+  return { from: from.toISOString().slice(0, 10), to: today };
+}
+
+/** The device-local calendar date (log_date is a local date). */
+export function localToday(now = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
 /** Normalise a Postgres timestamptz string to the ISO form the app writes locally. */
 export function toLocalIso(ts: unknown, fallback: string): string {
   if (typeof ts !== 'string') return fallback;

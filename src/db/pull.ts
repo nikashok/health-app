@@ -5,7 +5,10 @@
  *
  * - Reads log_entries and custom_foods for the signed-in user with updated_at at or
  *   after the stored per-table cursor (minus a safety overlap), keyset-paged on
- *   (updated_at, key) so equal timestamps never skip or loop.
+ *   (updated_at, key) so equal timestamps never skip or loop. log_entries are further
+ *   limited to log_date within the last 7 days (today and the 6 days before, device-
+ *   local); custom_foods have no date and are not limited.
+ * - All-or-nothing: nothing local changes until every page has been fetched.
  * - Upserts into local keyed by sync_uuid (log_entries) / code (custom_foods), writing
  *   the table directly — NOT via the outbox — so pulled rows are never re-pushed.
  * - Conflicts: a local row with a queued push wins (it will overwrite remote when the
@@ -23,6 +26,9 @@ import {
   afterFilter,
   customFoodParams,
   entryParams,
+  localToday,
+  logWindow,
+  type LogWindow,
   pullSince,
   shouldApplyRemote,
 } from './pullMerge';
@@ -54,16 +60,18 @@ async function readCursor(db: SqlDb, table: string): Promise<string | null> {
 }
 
 /**
- * Remote log_entries inserted without a sync_uuid (e.g. by hand in the SQL editor) get
- * one first, so local and remote share the key and a later push can't duplicate them.
- * The update bumps remote updated_at, so the main pass below picks them up.
+ * Remote log_entries in the window inserted without a sync_uuid (e.g. by hand in the
+ * SQL editor) get one first, so local and remote share the key and a later push can't
+ * duplicate them. The update bumps remote updated_at, so the fetch below picks them up.
  */
-async function backfillRemoteSyncUuids(uid: string, page: number): Promise<void> {
+async function backfillRemoteSyncUuids(uid: string, win: LogWindow, page: number): Promise<void> {
   const { data, error } = await supabase
     .from('log_entries')
     .select('id')
     .eq('user_id', uid)
     .is('sync_uuid', null)
+    .gte('log_date', win.from)
+    .lte('log_date', win.to)
     .limit(page);
   if (error) throw error;
   for (const r of (data ?? []) as { id: number }[]) {
@@ -76,48 +84,25 @@ async function backfillRemoteSyncUuids(uid: string, page: number): Promise<void>
   }
 }
 
-/** Apply one page locally in a transaction. Returns how many rows were written. */
-async function applyPage(db: SqlDb, spec: PullSpec, rows: Row[]): Promise<number> {
-  const now = new Date().toISOString();
-  const setList = spec.columns.map((c) => `${c} = ?`).join(', ');
-  const update = `UPDATE ${spec.table} SET ${setList} WHERE ${spec.key} = ?`;
-  const insert =
-    `INSERT INTO ${spec.table} (${spec.columns.join(', ')}, ${spec.key}) ` +
-    `VALUES (${spec.columns.map(() => '?').join(', ')}, ?)`;
-  let written = 0;
-  await db.withTransactionAsync(async () => {
-    for (const r of rows) {
-      const key = r[spec.key] as string;
-      const params = spec.toParams(r, now);
-      if (!params) {
-        console.warn(`[pull] skipped invalid ${spec.table} row`, key);
-        continue;
-      }
-      // Checked inside the transaction so a write queued meanwhile is respected.
-      const pending = await db.getFirstAsync(
-        'SELECT 1 FROM sync_outbox WHERE table_name = ? AND row_key = ?',
-        spec.table,
-        key
-      );
-      const local = await db.getFirstAsync<{ updated_at: string | null }>(
-        `SELECT updated_at FROM ${spec.table} WHERE ${spec.key} = ?`,
-        key
-      );
-      if (!shouldApplyRemote(r.updated_at as string, local, !!pending)) continue;
-      await db.runAsync(local ? update : insert, ...params, key);
-      written++;
-    }
-  });
-  return written;
-}
-
-async function pullTable(db: SqlDb, uid: string, spec: PullSpec, page: number): Promise<number> {
+/**
+ * Read every changed row for one table (all pages) without touching local. Returns the
+ * rows and the cursor to store if — and only if — the whole pull is then applied.
+ */
+async function fetchTable(
+  db: SqlDb,
+  uid: string,
+  spec: PullSpec,
+  win: LogWindow,
+  page: number
+): Promise<{ rows: Row[]; cursor: string | null }> {
   const since = pullSince(await readCursor(db, spec.table));
   let after: { ts: string; key: string } | null = null;
-  let written = 0;
+  const all: Row[] = [];
   for (;;) {
     let q = supabase.from(spec.table).select('*').eq('user_id', uid);
-    if (spec.key === 'sync_uuid') q = q.not('sync_uuid', 'is', null);
+    if (spec.table === 'log_entries') {
+      q = q.not('sync_uuid', 'is', null).gte('log_date', win.from).lte('log_date', win.to);
+    }
     if (after) q = q.or(afterFilter(spec.key, after.ts, after.key));
     else if (since) q = q.gte('updated_at', since);
     const { data, error } = await q
@@ -127,17 +112,44 @@ async function pullTable(db: SqlDb, uid: string, spec: PullSpec, page: number): 
     if (error) throw error;
     const rows = (data ?? []) as Row[];
     if (rows.length === 0) break;
-    written += await applyPage(db, spec, rows);
+    all.push(...rows);
     const last = rows[rows.length - 1];
     // Raw server string (microsecond precision) — exact for the keyset comparison.
     after = { ts: last.updated_at as string, key: last[spec.key] as string };
-    await db.runAsync(
-      'INSERT INTO sync_meta (key, value) VALUES (?, ?) ' +
-        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      cursorKey(spec.table),
-      after.ts
-    );
     if (rows.length < page) break;
+  }
+  return { rows: all, cursor: after?.ts ?? null };
+}
+
+/** Apply one table's rows locally (caller holds the transaction). Returns rows written. */
+async function applyRows(db: SqlDb, spec: PullSpec, rows: Row[]): Promise<number> {
+  const now = new Date().toISOString();
+  const setList = spec.columns.map((c) => `${c} = ?`).join(', ');
+  const update = `UPDATE ${spec.table} SET ${setList} WHERE ${spec.key} = ?`;
+  const insert =
+    `INSERT INTO ${spec.table} (${spec.columns.join(', ')}, ${spec.key}) ` +
+    `VALUES (${spec.columns.map(() => '?').join(', ')}, ?)`;
+  let written = 0;
+  for (const r of rows) {
+    const key = r[spec.key] as string;
+    const params = spec.toParams(r, now);
+    if (!params) {
+      console.warn(`[pull] skipped invalid ${spec.table} row`, key);
+      continue;
+    }
+    // Checked inside the transaction so a write queued meanwhile is respected.
+    const pending = await db.getFirstAsync(
+      'SELECT 1 FROM sync_outbox WHERE table_name = ? AND row_key = ?',
+      spec.table,
+      key
+    );
+    const local = await db.getFirstAsync<{ updated_at: string | null }>(
+      `SELECT updated_at FROM ${spec.table} WHERE ${spec.key} = ?`,
+      key
+    );
+    if (!shouldApplyRemote(r.updated_at as string, local, !!pending)) continue;
+    await db.runAsync(local ? update : insert, ...params, key);
+    written++;
   }
   return written;
 }
@@ -146,10 +158,17 @@ let pulling: Promise<number> | null = null;
 /**
  * Pull remote changes into local. Single-flight (a second caller awaits the first).
  * Returns the number of local rows inserted/updated. Not signed in → no-op (0).
- * Throws on network/remote errors; the cursor only advances past applied pages.
+ *
+ * All-or-nothing: every page of both tables is fetched first; only then are the rows
+ * and the new cursors written, in ONE local transaction. A failure anywhere (network,
+ * a later page, a local write) leaves local data and cursors exactly as they were.
+ * `today` (local YYYY-MM-DD) is injectable for tests.
  */
-export function pullFromSupabase(opts: { pageSize?: number } = {}): Promise<number> {
+export function pullFromSupabase(
+  opts: { pageSize?: number; today?: string } = {}
+): Promise<number> {
   const page = opts.pageSize ?? DEFAULT_PAGE;
+  const win = logWindow(opts.today ?? localToday());
   if (pulling) return pulling;
   pulling = (async () => {
     let uid: string;
@@ -159,9 +178,23 @@ export function pullFromSupabase(opts: { pageSize?: number } = {}): Promise<numb
       return 0;
     }
     const db = getDatabase();
-    await backfillRemoteSyncUuids(uid, page);
+    await backfillRemoteSyncUuids(uid, win, page);
+    const fetched: { spec: PullSpec; rows: Row[]; cursor: string | null }[] = [];
+    for (const spec of SPECS) fetched.push({ spec, ...(await fetchTable(db, uid, spec, win, page)) });
     let total = 0;
-    for (const spec of SPECS) total += await pullTable(db, uid, spec, page);
+    await db.withTransactionAsync(async () => {
+      for (const f of fetched) {
+        total += await applyRows(db, f.spec, f.rows);
+        if (f.cursor) {
+          await db.runAsync(
+            'INSERT INTO sync_meta (key, value) VALUES (?, ?) ' +
+              'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+            cursorKey(f.spec.table),
+            f.cursor
+          );
+        }
+      }
+    });
     return total;
   })().finally(() => {
     pulling = null;

@@ -1,5 +1,7 @@
 import {
   afterFilter,
+  localToday,
+  logWindow,
   customFoodParams,
   entryParams,
   pullSince,
@@ -77,5 +79,17 @@ describe('afterFilter / toLocalIso', () => {
   it('falls back on unparseable timestamps', () => {
     expect(toLocalIso(null, NOW)).toBe(NOW);
     expect(toLocalIso('nope', NOW)).toBe(NOW);
+  });
+});
+
+describe('logWindow / localToday', () => {
+  it('is today and the 6 days before, across month and year ends', () => {
+    expect(logWindow('2026-12-05')).toEqual({ from: '2026-11-29', to: '2026-12-05' });
+    expect(logWindow('2027-01-03')).toEqual({ from: '2026-12-28', to: '2027-01-03' });
+    expect(logWindow('2028-03-02')).toEqual({ from: '2028-02-25', to: '2028-03-02' });
+  });
+  it('uses the device-local calendar date', () => {
+    expect(localToday(new Date(2026, 11, 5, 23, 59))).toBe('2026-12-05');
+    expect(localToday(new Date(2026, 0, 1, 0, 0))).toBe('2026-01-01');
   });
 });
